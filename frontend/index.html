@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🕹️ arcAdE - Retro Computing Emulator Farm</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="https://cdn.jsdelivr.net/npm/noVNC@1.4.0/core/rfb.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🕹️ arcAdE</h1>
+            <p>Containerized Retro Computing Emulator Farm</p>
+        </header>
+
+        <main>
+            <!-- Control Panel -->
+            <section class="control-panel">
+                <h2>Launch Virtual Machine</h2>
+                
+                <div class="form-group">
+                    <label for="os-select">Operating System:</label>
+                    <select id="os-select">
+                        <option value="dos">MS-DOS 6.22</option>
+                        <option value="windows95">Windows 95</option>
+                        <option value="linux">Linux 1.x</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="user-id">User ID:</label>
+                    <input type="text" id="user-id" placeholder="Enter your user ID" value="user123">
+                </div>
+
+                <div class="form-group">
+                    <label for="ram-select">RAM (MB):</label>
+                    <select id="ram-select">
+                        <option value="32">32 MB</option>
+                        <option value="64">64 MB</option>
+                        <option value="128" selected>128 MB</option>
+                        <option value="256">256 MB</option>
+                        <option value="512">512 MB</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="cpu-select">CPU Cores:</label>
+                    <select id="cpu-select">
+                        <option value="1" selected>1 Core</option>
+                        <option value="2">2 Cores</option>
+                        <option value="4">4 Cores</option>
+                    </select>
+                </div>
+
+                <button id="launch-btn" class="btn btn-primary">🚀 Launch VM</button>
+                <button id="stop-btn" class="btn btn-danger" disabled>⏹️ Stop VM</button>
+                <button id="snapshot-btn" class="btn btn-secondary" disabled>📸 Snapshot</button>
+            </section>
+
+            <!-- Status Panel -->
+            <section class="status-panel">
+                <h2>Status</h2>
+                <div id="status-info" class="status-info">
+                    <p>Ready to launch...</p>
+                </div>
+            </section>
+
+            <!-- Active Containers -->
+            <section class="containers-panel">
+                <h2>Active Containers</h2>
+                <button id="refresh-btn" class="btn btn-secondary">🔄 Refresh</button>
+                <div id="containers-list" class="containers-list">
+                    <p>No active containers</p>
+                </div>
+            </section>
+
+            <!-- VNC Display -->
+            <section class="vnc-panel">
+                <h2>Virtual Machine Display</h2>
+                <div id="vnc-container" class="vnc-container">
+                    <div class="vnc-placeholder">
+                        <p>🖥️ Launch a VM to start emulation</p>
+                    </div>
+                </div>
+                <div class="vnc-controls">
+                    <button id="fullscreen-btn" class="btn btn-secondary" disabled>⛶ Fullscreen</button>
+                    <button id="keyboard-btn" class="btn btn-secondary" disabled>⌨️ Keyboard</button>
+                    <span id="connection-status">Not connected</span>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <p>Built with ❤️ for retro computing enthusiasts | Powered by Docker, QEMU, and NoVNC</p>
+        </footer>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
