@@ -4,7 +4,7 @@
 set -e
 
 # Check if QEMU process is running
-if ! pgrep -x "qemu-system-i386" > /dev/null; then
+if ! pgrep -f "qemu-system-i386" > /dev/null; then
     echo "ERROR: QEMU process not running"
     exit 1
 fi

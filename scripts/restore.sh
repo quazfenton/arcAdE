@@ -58,26 +58,33 @@ list_backups() {
 }
 
 select_backup() {
-    log_info "Select a backup to restore from:"
-    echo ""
+    log_info "Select a backup to restore from:" >&2
+    echo "" >&2
     
     local backups=()
     local i=1
     
     while IFS= read -r file; do
         backups+=("$file")
-        echo "  $i) $(basename "$file")"
+        echo "  $i) $(basename "$file")" >&2
         ((i++))
     done < <(ls -t "${BACKUP_DIR}/daily"/*.tar.gz "${BACKUP_DIR}/weekly"/*.tar.gz "${BACKUP_DIR}/monthly"/*.tar.gz 2>/dev/null)
     
-    if [ ${#backups[@]} -eq 0 ]; then
+    if [ ${`#backups`[@]} -eq 0 ]; then
         log_error "No backups found"
         exit 1
     fi
     
-    echo ""
-    read -p "Enter backup number: " choice
+    echo "" >&2
+    read -r -p "Enter backup number: " choice
     
+    if ! [[ "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${`#backups`[@]} )); then
+        log_error "Invalid selection"
+        exit 1
+    fi
+    
+    printf '%s\n' "${backups[$((choice-1))]}"
+}
     if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#backups[@]}" ]; then
         log_error "Invalid selection"
         exit 1
@@ -149,24 +156,31 @@ verify_restoration() {
         log_warning "Some images are corrupted"
         return 1
     fi
-    
+
     return 0
 }
 
 start_services() {
     log_info "Starting arcAdE services..."
-    
+
     docker-compose -p arcade up -d
-    
+
     # Wait for services to be healthy
     log_info "Waiting for services to be healthy..."
     sleep 30
-    
+
     # Check health
     if curl -f http://localhost:8000/health > /dev/null 2>&1; then
         log_success "Services started and healthy"
+        return 0
     else
-        log_warning "Services started but health check failed"
+        log_error "Services started but health check failed"
+        return 1
+    fi
+}
+
+restore_database() {
+    local backup_file="$1"
     fi
 }
 
@@ -189,27 +203,31 @@ restore_database() {
     
     log_success "Database restored"
 }
-
 # ==============================================================================
 # Main
 # ==============================================================================
 
 main() {
     local action="${1:-interactive}"
-    
+
     log_info "============================================"
     log_info "arcAdE Disaster Recovery Script"
     log_info "============================================"
-    
+
     case "${action}" in
         list)
             list_backups
             ;;
         restore)
             local backup_file="$2"
-            
+
             if [ -z "${backup_file}" ]; then
-                backup_file=$(select_backup)
+                backup_file=$(select_backup 2>/dev/null)
+            fi
+
+            if [ ! -f "${backup_file}" ]; then
+                log_error "Backup file not found: ${backup_file}"
+                exit 1
             fi
             
             if [ ! -f "${backup_file}" ]; then

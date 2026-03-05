@@ -40,8 +40,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy installed packages from builder
 COPY --from=builder /root/.local /home/appuser/.local
 
-# Create non-root user
-RUN useradd --create-home --uid 1000 appuser
+# Create non-root user and add to docker group
+RUN useradd --create-home --uid 1000 appuser && \
+    groupadd -f docker && \
+    usermod -aG docker appuser
 
 # Copy application code
 COPY --chown=appuser:appuser . .
@@ -51,6 +53,11 @@ ENV PATH=/home/appuser/.local/bin:$PATH
 
 # Switch to non-root user
 USER appuser
+
+# Expose port
+EXPOSE 8000
+
+# Health check
 
 # Expose port
 EXPOSE 8000

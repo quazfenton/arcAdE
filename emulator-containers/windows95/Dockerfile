@@ -18,7 +18,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     novnc \
     supervisor \
     procps \
+    iproute2 \
     && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Create non-root user for QEMU
+RUN useradd --create-home --uid 1000 --shell /bin/bash qemu
     && apt-get clean
 
 # Create non-root user for QEMU
@@ -37,11 +42,19 @@ RUN chmod +x /opt/vm/start-vm.sh
 COPY --chown=qemu:qemu healthcheck.sh /opt/vm/healthcheck.sh
 RUN chmod +x /opt/vm/healthcheck.sh
 
+# Create supervisor run directory with correct permissions
+RUN mkdir -p /run/supervisor && chown qemu:qemu /run/supervisor
+
 # Expose VNC WebSocket port
 EXPOSE 6080
 
 # Switch to non-root user
 USER qemu
+
+# Set working directory
+WORKDIR /opt/vm
+
+# Health check
 
 # Set working directory
 WORKDIR /opt/vm

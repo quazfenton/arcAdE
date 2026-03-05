@@ -113,9 +113,8 @@ test-cov: ## Run tests with coverage
 	@echo "Coverage report generated in $(BACKEND_DIR)/htmlcov/"
 
 test-watch: ## Run tests in watch mode
-	@echo "Running tests in watch mode..."
-	cd $(BACKEND_DIR) && $(PYTHON) -m pytest -w
-
+	`@echo` "Running tests in watch mode..."
+	cd $(BACKEND_DIR) && ptw
 # ==============================================================================
 # Code Quality
 # ==============================================================================

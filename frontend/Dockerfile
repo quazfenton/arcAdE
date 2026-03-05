@@ -40,10 +40,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD wget --no-verbose --tries=1 --spider http://localhost/ || exit 1
 
 # Expose port
-EXPOSE 80
+EXPOSE 8080
 
-# Switch to non-root user
-USER nginx
+# Run nginx as root to bind to port, then drop privileges
+CMD ["nginx", "-g", "daemon off; user nginx;"]
 
 # Run nginx
 CMD ["nginx", "-g", "daemon off;"]

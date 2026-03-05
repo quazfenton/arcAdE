@@ -90,9 +90,8 @@ class Settings(BaseSettings):
 
     allowed_origins: str = Field(default="http://localhost:3000,http://localhost:8000")
 
-    @field_validator('allowed_origins')
     @classmethod
-    def parse_allowed_origins(cls, v) -> List[str]:
+    def parse_allowed_origins(cls, v: str) -> List[str]:
         """Parse comma-separated origins into list."""
         return [origin.strip() for origin in v.split(",") if origin.strip()]
 

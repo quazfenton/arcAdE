@@ -16,9 +16,12 @@ if ! pgrep -x "websockify" > /dev/null; then
 fi
 
 # Check if port 6080 is listening
-if ! ss -tln | grep -q ":6080"; then
+if ! netstat -tln | grep -q ":6080"; then
     echo "ERROR: Port 6080 not listening"
     exit 1
+fi
+
+# Check disk image exists
 fi
 
 # Check disk image exists

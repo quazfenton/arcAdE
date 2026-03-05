@@ -394,6 +394,7 @@ async function stopVM() {
         showStatus(`❌ Stop failed: ${error.message}`, 'error');
     } finally {
         setButtonLoading(stopBtn, false);
+        if (!currentContainer) stopBtn.disabled = true;
     }
 }
 
@@ -568,11 +569,12 @@ async function connectToVNC(port, attempt = 1) {
 // =============================================================================
 function toggleFullscreen() {
     if (!document.fullscreenElement) {
-        vncContainer.requestFullscreen().catch(err => {
+        vncContainer.requestFullscreen().then(() => {
+            fullscreenBtn.textContent = '⛶ Exit Fullscreen';
+        }).catch(err => {
             console.error('Fullscreen error:', err);
             showStatus('Fullscreen not supported', 'error');
         });
-        fullscreenBtn.textContent = '⛶ Exit Fullscreen';
     } else {
         document.exitFullscreen().catch(err => {
             console.error('Exit fullscreen error:', err);
@@ -585,10 +587,18 @@ function toggleKeyboard() {
     showStatus('Virtual keyboard feature coming soon!', 'info');
 }
 
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function showStatus(message, type = 'info') {
     const className = `status-${type}`;
-    statusInfo.innerHTML = `<p class="${className}">${message}</p>`;
-    
+    statusInfo.innerHTML = `<p class="${className}">${escapeHtml(message)}</p>`;
     // Auto-clear success messages after 5 seconds
     if (type === 'success') {
         setTimeout(() => {
@@ -616,8 +626,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (currentContainer.vnc_port) {
                 setTimeout(() => connectToVNC(currentContainer.vnc_port), 1000);
             }
-            
-            // Update UI
             stopBtn.disabled = false;
             snapshotBtn.disabled = false;
             fullscreenBtn.disabled = false;
@@ -627,16 +635,29 @@ document.addEventListener('DOMContentLoaded', () => {
             localStorage.removeItem('arcade_current_container');
         }
     }
-    
+
     // Initial container list refresh
     refreshContainers();
-    
+
     // Auto-refresh containers every 30 seconds
     refreshInterval = setInterval(refreshContainers, 30000);
 });
 
 // Save current container to localStorage when it changes
-const originalContainerSetter = Object.getOwnPropertyDescriptor(window, 'currentContainer');
+let _currentContainer = null;
+Object.defineProperty(window, 'currentContainer', {
+    get: function() {
+        return _currentContainer;
+    },
+    set: function(value) {
+        _currentContainer = value;
+        if (value) {
+            localStorage.setItem('arcade_current_container', JSON.stringify(value));
+        } else {
+            localStorage.removeItem('arcade_current_container');
+        }
+    }
+});
 Object.defineProperty(window, 'currentContainer', {
     get: function() {
         return window._currentContainer;

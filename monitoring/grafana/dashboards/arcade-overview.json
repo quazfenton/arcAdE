@@ -123,7 +123,12 @@
         "id": 7,
         "gridPos": {"h": 8, "w": 24, "x": 0, "y": 12},
         "type": "graph",
-        "title": "Active Containers by OS Type",
+        "title": "Active Containers",
+        "targets": [
+          {
+            "expr": "arcade_active_containers",
+            "legendFormat": "Total"
+          }
         "targets": [
           {
             "expr": "arcade_active_containers",

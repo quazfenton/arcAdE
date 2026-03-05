@@ -14,6 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Install dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     qemu-system-x86 \
+    qemu-utils \
     websockify \
     novnc \
     supervisor \
@@ -23,7 +24,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Create non-root user for QEMU
 RUN useradd --create-home --uid 1000 --shell /bin/bash qemu \
-    && mkdir -p /opt/vm/images /var/log/supervisor /run/supervisor \
+    && mkdir -p /opt/vm/images /var/log/supervisor /run/supervisor /var/run/supervisor \
+    && chown -R qemu:qemu /opt/vm /var/log/supervisor /run/supervisor /var/run/supervisor
+
+# Copy configuration files
+COPY --chown=qemu:qemu supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+COPY --chown=qemu:qemu start-vm.sh /opt/vm/start-vm.sh
     && chown -R qemu:qemu /opt/vm /var/log/supervisor /run/supervisor
 
 # Copy configuration files

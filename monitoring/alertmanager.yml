@@ -38,7 +38,12 @@ inhibit_rules:
 receivers:
   - name: 'default-receiver'
     webhook_configs:
-      - url: 'http://localhost:5001/webhook'
+      - url: 'http://alert-receiver:5001/webhook'
+        send_resolved: true
+
+  - name: 'critical-receiver'
+    webhook_configs:
+      - url: 'http://alert-receiver:5001/webhook/critical'
         send_resolved: true
 
   - name: 'critical-receiver'

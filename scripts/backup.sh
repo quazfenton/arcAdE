@@ -2,7 +2,7 @@
 # arcAdE Backup Script
 # Comprehensive backup solution for VM images and configuration
 
-set -e
+set -euo pipefail
 
 # ==============================================================================
 # Configuration
