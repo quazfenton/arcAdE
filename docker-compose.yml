@@ -1,0 +1,271 @@
+version: '3.8'
+
+# arcAdE - Containerized Retro Computing Emulator Farm
+# Main Docker Compose configuration for development and production
+
+services:
+  # ============================================================================
+  # Backend API Service (FastAPI Orchestrator)
+  # ============================================================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: arcade-backend
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      # Docker socket for container management
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Persistent VM images storage
+      - vm_images:/var/lib/arcade/vm_images
+      # Log storage
+      - backend_logs:/var/log/arcade
+    environment:
+      # Environment
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - DEBUG=${DEBUG:-false}
+      # Container limits
+      - MAX_CONTAINERS=${MAX_CONTAINERS:-10}
+      - DEFAULT_RAM=${DEFAULT_RAM:-128}
+      - DEFAULT_CPU_CORES=${DEFAULT_CPU_CORES:-1}
+      # Storage
+      - STORAGE_PATH=/var/lib/arcade/vm_images
+      # API configuration
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      # Cleanup settings
+      - CONTAINER_TIMEOUT=${CONTAINER_TIMEOUT:-3600}
+      - CLEANUP_INTERVAL=${CLEANUP_INTERVAL:-300}
+      # Security (required in production)
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-dev-secret-key-change-in-production}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8000}
+      # Rate limiting
+      - RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-30}
+    env_file:
+      - ./backend/.env
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - arcade-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+        compress: "true"
+
+  # ============================================================================
+  # Frontend Web UI Service (Nginx)
+  # ============================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: arcade-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    environment:
+      - API_URL=http://backend:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - arcade-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 64M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ============================================================================
+  # Redis Service (for rate limiting and caching)
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: arcade-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - arcade-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ============================================================================
+  # Prometheus Service (Metrics Collection)
+  # ============================================================================
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: arcade-prometheus
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+      - '--web.enable-lifecycle'
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    networks:
+      - arcade-network
+    depends_on:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ============================================================================
+  # Grafana Service (Metrics Visualization)
+  # ============================================================================
+  grafana:
+    image: grafana/grafana:10.1.0
+    container_name: arcade-grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL:-http://localhost:3001}
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-piechart-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    networks:
+      - arcade-network
+    depends_on:
+      - prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ============================================================================
+  # Backup Service (Automated Daily Backups)
+  # ============================================================================
+  backup:
+    image: alpine:3.18
+    container_name: arcade-backup
+    restart: unless-stopped
+    command: >
+      sh -c "
+        echo 'Starting backup service...' &&
+        while true; do
+          BACKUP_FILE=/backups/vm_images_$$(date +\%Y\%m\%d_\%H\%M\%S).tar.gz &&
+          echo \"Creating backup: $$BACKUP_FILE\" &&
+          tar -czf $$BACKUP_FILE -C /data . 2>/dev/null || echo 'Backup completed with warnings' &&
+          echo 'Cleaning up backups older than 7 days...' &&
+          find /backups -name '*.tar.gz' -mtime +7 -delete &&
+          echo 'Backup cycle complete. Sleeping until next cycle...' &&
+          sleep 86400
+        done
+      "
+    volumes:
+      - vm_images:/data:ro
+      - ./backups:/backups
+    networks:
+      - arcade-network
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+# ==============================================================================
+# Networks
+# ==============================================================================
+networks:
+  arcade-network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.28.0.0/16
+          gateway: 172.28.0.1
+
+# ==============================================================================
+# Volumes
+# ==============================================================================
+volumes:
+  vm_images:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${VM_IMAGES_PATH:-./vm_images}
+  
+  backend_logs:
+    driver: local
+  
+  redis_data:
+    driver: local
+  
+  prometheus_data:
+    driver: local
+  
+  grafana_data:
+    driver: local

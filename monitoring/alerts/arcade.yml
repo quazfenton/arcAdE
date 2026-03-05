@@ -1,0 +1,93 @@
+# Prometheus Alert Rules for arcAdE
+
+groups:
+  - name: arcade_alerts
+    interval: 30s
+    rules:
+      # Container limit alert
+      - alert: ContainerLimitWarning
+        expr: arcade_active_containers > 8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container limit approaching"
+          description: "Active containers ({{ $value }}) approaching limit of 10"
+
+      - alert: ContainerLimitCritical
+        expr: arcade_active_containers >= 10
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Container limit reached"
+          description: "Maximum container limit reached ({{ $value }} containers)"
+
+      # High launch failure rate
+      - alert: HighLaunchFailureRate
+        expr: rate(arcade_vm_launches_total{status=~"error.*"}[5m]) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High VM launch failure rate"
+          description: "VM launch failure rate is {{ $value }} per second"
+
+      # Backend health check failed
+      - alert: BackendUnhealthy
+        expr: probe_success{job="backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backend API unhealthy"
+          description: "Backend API health check has been failing for more than 1 minute"
+
+      # High API latency
+      - alert: HighAPILatency
+        expr: histogram_quantile(0.95, rate(arcade_api_request_duration_seconds_bucket[5m])) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High API latency"
+          description: "95th percentile API latency is {{ $value }} seconds"
+
+      # Disk space warning
+      - alert: DiskSpaceWarning
+        expr: node_filesystem_avail_bytes{mountpoint="/var/lib/arcade"} / node_filesystem_size_bytes{mountpoint="/var/lib/arcade"} < 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low disk space"
+          description: "Disk space is below 20% ({{ $value | humanizePercentage }})"
+
+      - alert: DiskSpaceCritical
+        expr: node_filesystem_avail_bytes{mountpoint="/var/lib/arcade"} / node_filesystem_size_bytes{mountpoint="/var/lib/arcade"} < 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical disk space"
+          description: "Disk space is below 10% ({{ $value | humanizePercentage }})"
+
+      # Memory usage high
+      - alert: HighMemoryUsage
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Available memory is below 20% ({{ $value | humanizePercentage }})"
+
+      # Container cleanup failing
+      - alert: CleanupTaskFailing
+        expr: increase(arcade_vm_stops_total{status="error"}[1h]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container cleanup failing"
+          description: "More than 5 container cleanup failures in the last hour"

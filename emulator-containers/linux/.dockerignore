@@ -1,0 +1,27 @@
+# Docker
+*.log
+
+# VM Images
+vm_images/
+*.img
+*.iso
+*.qcow2
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backup files
+*.backup
+*.bak
+*.tar.gz
+*.zip
+
+# Documentation
+*.md~
+*.rst~

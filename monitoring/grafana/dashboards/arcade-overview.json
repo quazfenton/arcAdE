@@ -1,0 +1,136 @@
+{
+  "dashboard": {
+    "id": null,
+    "uid": "arcade-overview",
+    "title": "arcAdE Overview",
+    "tags": ["arcade"],
+    "timezone": "browser",
+    "schemaVersion": 16,
+    "version": 0,
+    "refresh": "10s",
+    "panels": [
+      {
+        "id": 1,
+        "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+        "type": "stat",
+        "title": "Active Containers",
+        "targets": [
+          {
+            "expr": "arcade_active_containers",
+            "legendFormat": "Containers"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {"mode": "thresholds"},
+            "thresholds": {
+              "steps": [
+                {"color": "green", "value": null},
+                {"color": "yellow", "value": 5},
+                {"color": "red", "value": 9}
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": 2,
+        "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+        "type": "stat",
+        "title": "VM Launches (5m)",
+        "targets": [
+          {
+            "expr": "sum(rate(arcade_vm_launches_total[5m])) * 300",
+            "legendFormat": "Launches"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {"mode": "palette-classic"}
+          }
+        }
+      },
+      {
+        "id": 3,
+        "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+        "type": "stat",
+        "title": "Launch Failures (5m)",
+        "targets": [
+          {
+            "expr": "sum(rate(arcade_vm_launches_total{status=~\"error.*\"}[5m])) * 300",
+            "legendFormat": "Failures"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {"mode": "thresholds"},
+            "thresholds": {
+              "steps": [
+                {"color": "green", "value": null},
+                {"color": "red", "value": 1}
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": 4,
+        "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+        "type": "stat",
+        "title": "API Requests (5m)",
+        "targets": [
+          {
+            "expr": "sum(rate(arcade_api_requests_total[5m])) * 300",
+            "legendFormat": "Requests"
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+        "type": "graph",
+        "title": "VM Launches Over Time",
+        "targets": [
+          {
+            "expr": "sum(rate(arcade_vm_launches_total[1m])) by (os_type)",
+            "legendFormat": "{{os_type}}"
+          }
+        ],
+        "yAxes": [
+          {"label": "Launches/min", "min": 0}
+        ]
+      },
+      {
+        "id": 6,
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+        "type": "graph",
+        "title": "API Latency (95th percentile)",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.95, rate(arcade_api_request_duration_seconds_bucket[1m]))",
+            "legendFormat": "p95"
+          },
+          {
+            "expr": "histogram_quantile(0.50, rate(arcade_api_request_duration_seconds_bucket[1m]))",
+            "legendFormat": "p50"
+          }
+        ],
+        "yAxes": [
+          {"label": "Seconds", "min": 0}
+        ]
+      },
+      {
+        "id": 7,
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 12},
+        "type": "graph",
+        "title": "Active Containers by OS Type",
+        "targets": [
+          {
+            "expr": "arcade_active_containers",
+            "legendFormat": "Total"
+          }
+        ]
+      }
+    ]
+  }
+}

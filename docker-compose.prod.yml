@@ -1,0 +1,406 @@
+version: '3.8'
+
+# arcAdE - Production Docker Compose Configuration
+# Optimized for production deployment with enhanced security and monitoring
+
+services:
+  # ============================================================================
+  # Backend API Service (Production Configuration)
+  # ============================================================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: arcade-backend
+    restart: always
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - vm_images:/var/lib/arcade/vm_images
+      - backend_logs:/var/log/arcade
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - MAX_CONTAINERS=${MAX_CONTAINERS:-20}
+      - DEFAULT_RAM=${DEFAULT_RAM:-128}
+      - DEFAULT_CPU_CORES=${DEFAULT_CPU_CORES:-1}
+      - STORAGE_PATH=/var/lib/arcade/vm_images
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - CONTAINER_TIMEOUT=${CONTAINER_TIMEOUT:-3600}
+      - CLEANUP_INTERVAL=${CLEANUP_INTERVAL:-300}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY is required in production}
+      - JWT_TOKEN_EXPIRE_HOURS=${JWT_TOKEN_EXPIRE_HOURS:-24}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?ALLOWED_ORIGINS is required}
+      - RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-30}
+      - DATABASE_URL=${DATABASE_URL:?DATABASE_URL is required}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+    env_file:
+      - ./backend/.env.production
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - arcade-network
+      - arcade-internal
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      rollback_config:
+        parallelism: 1
+        delay: 10s
+      resources:
+        limits:
+          cpus: '4'
+          memory: 1G
+        reservations:
+          cpus: '1'
+          memory: 256M
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=100M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+        compress: "true"
+
+  # ============================================================================
+  # Frontend Web UI Service (Production with SSL termination ready)
+  # ============================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - API_URL=${API_URL:-http://backend:8000}
+    container_name: arcade-frontend
+    restart: always
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      - backend
+    networks:
+      - arcade-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '1'
+          memory: 128M
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=50M
+      - /var/cache/nginx:size=50M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # PostgreSQL Database (Production Persistence)
+  # ============================================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: arcade-postgres
+    restart: always
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-arcade}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      - POSTGRES_DB=${POSTGRES_DB:-arcade}
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    networks:
+      - arcade-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-arcade} -d ${POSTGRES_DB:-arcade}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # Redis Service (Production Configuration)
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: arcade-redis
+    restart: always
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - redis_data:/data
+    networks:
+      - arcade-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "--pass", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # Traefik Reverse Proxy (SSL Termination)
+  # ============================================================================
+  traefik:
+    image: traefik:v2.10
+    container_name: arcade-traefik
+    restart: always
+    command:
+      - "--api.insecure=${TRAEFIK_DASHBOARD:-false}"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.letsencrypt.acme.tlschallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?ACME_EMAIL is required}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+      - "--http.middlewares.security-headers.headers.stsSeconds=31536000"
+      - "--http.middlewares.security-headers.headers.stsIncludeSubdomains=true"
+      - "--http.middlewares.security-headers.headers.stsPreload=true"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "${TRAEFIK_DASHBOARD_PORT:-8080}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+    networks:
+      - arcade-network
+    labels:
+      - "traefik.enable=true"
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # Prometheus Service (Production Monitoring)
+  # ============================================================================
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: arcade-prometheus
+    restart: always
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts:/etc/prometheus/alerts:ro
+      - prometheus_data:/prometheus
+    networks:
+      - arcade-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.prometheus.rule=Host(`monitoring.${DOMAIN}`)"
+      - "traefik.http.routers.prometheus.entrypoints=websecure"
+      - "traefik.http.routers.prometheus.tls.certresolver=letsencrypt"
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # Alertmanager Service
+  # ============================================================================
+  alertmanager:
+    image: prom/alertmanager:v0.26.0
+    container_name: arcade-alertmanager
+    restart: always
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    networks:
+      - arcade-internal
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # Grafana Service (Production Dashboards)
+  # ============================================================================
+  grafana:
+    image: grafana/grafana:10.1.0
+    container_name: arcade-grafana
+    restart: always
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=https://grafana.${DOMAIN}
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-piechart-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    networks:
+      - arcade-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.grafana.rule=Host(`grafana.${DOMAIN}`)"
+      - "traefik.http.routers.grafana.entrypoints=websecure"
+      - "traefik.http.routers.grafana.tls.certresolver=letsencrypt"
+    depends_on:
+      - prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ============================================================================
+  # Backup Service (Production with S3 support)
+  # ============================================================================
+  backup:
+    image: alpine:3.18
+    container_name: arcade-backup
+    restart: unless-stopped
+    command: >
+      sh -c "
+        apk add --no-cache aws-cli tar gzip &&
+        echo 'Starting backup service...' &&
+        while true; do
+          BACKUP_FILE=/backups/vm_images_$$(date +\%Y\%m\%d_\%H\%M\%S).tar.gz &&
+          echo \"Creating backup: $$BACKUP_FILE\" &&
+          tar -czf $$BACKUP_FILE -C /data . 2>/dev/null || echo 'Backup completed with warnings' &&
+          if [ -n \"$$AWS_BUCKET\" ]; then
+            echo \"Uploading to S3: $$AWS_BUCKET\" &&
+            aws s3 cp $$BACKUP_FILE s3://$$AWS_BUCKET/backups/ &&
+          fi &&
+          echo 'Cleaning up local backups older than 7 days...' &&
+          find /backups -name '*.tar.gz' -mtime +7 -delete &&
+          echo 'Backup cycle complete. Sleeping until next cycle...' &&
+          sleep 86400
+        done
+      "
+    environment:
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_BUCKET=${AWS_BUCKET:-}
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+    volumes:
+      - vm_images:/data:ro
+      - ./backups:/backups
+    networks:
+      - arcade-internal
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+# ==============================================================================
+# Networks
+# ==============================================================================
+networks:
+  arcade-network:
+    driver: overlay
+    attachable: true
+  
+  arcade-internal:
+    driver: overlay
+    internal: true
+
+# ==============================================================================
+# Volumes
+# ==============================================================================
+volumes:
+  vm_images:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${VM_IMAGES_PATH:-/var/lib/arcade/vm_images}
+  
+  backend_logs:
+    driver: local
+  
+  postgres_data:
+    driver: local
+  
+  redis_data:
+    driver: local
+  
+  prometheus_data:
+    driver: local
+  
+  grafana_data:
+    driver: local
+  
+  alertmanager_data:
+    driver: local
