@@ -155,27 +155,37 @@ class ContainerManager:
             )
             
             for container in existing:
-                if container.status == 'running':
+                if container.status == 'running' and container.id:
                     try:
                         # Reconstruct state from container labels
                         labels = container.labels
+                        created_str = labels.get('arcade.created_at')
+                        if created_str:
+                            try:
+                                created_at = datetime.fromisoformat(created_str.replace('Z', '+00:00'))
+                            except ValueError:
+                                created_at = datetime.now()
+                        else:
+                            created_at = datetime.now()
+
+                        cid = str(container.id) if container.id else "unknown"
+                        cname = str(container.name) if container.name else "unknown"
+                        
                         container_info = ContainerInfo(
-                            container_id=container.id,
-                            container_name=container.name,
+                            container_id=cid,
+                            container_name=cname,
                             os_type=labels.get('arcade.os_type', 'unknown'),
                             user_id=labels.get('arcade.user_id', 'unknown'),
                             vnc_port=self._get_vnc_port(container),
                             status=container.status,
-                            created_at=datetime.fromisoformat(
-                                labels.get('arcade.created_at', datetime.now().isoformat()).replace('Z', '+00:00').replace('+00:00', '')
-                            ),
+                            created_at=created_at,
                             ram_mb=int(labels.get('arcade.ram', 128)),
                             cpu_cores=int(labels.get('arcade.cpu_cores', 1)),
                             volume_path=labels.get('arcade.volume_path', ''),
                             vnc_password=labels.get('arcade.vnc_password', '')
                         )
-                        self.active_containers[container.id] = container_info
-                        logger.info(f"Reconciled container {container.id[:12]} ({container.name})")
+                        self.active_containers[cid] = container_info
+                        logger.info(f"Reconciled container {cid[:12]} ({cname})")
                     except Exception as e:
                         logger.warning(f"Failed to reconcile container {container.id}: {e}")
                         
@@ -396,8 +406,9 @@ class ContainerManager:
                 logger.warning(f"Port {vnc_port} not listening after 5 seconds")
             
             # Create container info
+            cid = str(container.id) if container.id else "unknown"
             container_info = ContainerInfo(
-                container_id=container.id,
+                container_id=cid,
                 container_name=container_name,
                 os_type=safe_os_type,
                 user_id=safe_user_id,
@@ -410,7 +421,7 @@ class ContainerManager:
                 vnc_password=vnc_password
             )
             
-            self.active_containers[container.id] = container_info
+            self.active_containers[cid] = container_info
             
             logger.info(f"Launched container {container_name} on port {vnc_port}")
             
