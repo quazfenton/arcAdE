@@ -1,14 +1,25 @@
 /**
  * arcAdE Frontend Application
- * Manages VM launching, NoVNC connections, and UI interactions
+ * Production-ready implementation with validation, error handling, and retry logic
  */
 
+// =============================================================================
 // Configuration
-const API_BASE_URL = 'http://localhost:8000';
+// =============================================================================
+const API_BASE_URL = window.location.origin + '/api';
+const VNC_RECONNECT_ATTEMPTS = 3;
+const VNC_RECONNECT_DELAY = 2000;
+const API_TIMEOUT = 30000;
+
+// State
 let currentContainer = null;
 let rfbConnection = null;
+let authToken = null;
+let refreshInterval = null;
 
+// =============================================================================
 // DOM Elements
+// =============================================================================
 const launchBtn = document.getElementById('launch-btn');
 const stopBtn = document.getElementById('stop-btn');
 const snapshotBtn = document.getElementById('snapshot-btn');
@@ -26,7 +37,211 @@ const containersList = document.getElementById('containers-list');
 const vncContainer = document.getElementById('vnc-container');
 const connectionStatus = document.getElementById('connection-status');
 
+// =============================================================================
+// Validation Functions
+// =============================================================================
+function validateUserId(userId) {
+    if (!userId || typeof userId !== 'string') {
+        return { valid: false, message: 'User ID is required' };
+    }
+    
+    const trimmed = userId.trim();
+    
+    if (trimmed.length < 3) {
+        return { valid: false, message: 'User ID must be at least 3 characters' };
+    }
+    
+    if (trimmed.length > 50) {
+        return { valid: false, message: 'User ID must be less than 50 characters' };
+    }
+    
+    if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+        return { valid: false, message: 'User ID must be alphanumeric (letters, numbers, underscore, hyphen)' };
+    }
+    
+    return { valid: true, value: trimmed };
+}
+
+function validateRam(ram) {
+    const value = parseInt(ram, 10);
+    
+    if (isNaN(value)) {
+        return { valid: false, message: 'RAM must be a number' };
+    }
+    
+    if (value < 16) {
+        return { valid: false, message: 'RAM must be at least 16 MB' };
+    }
+    
+    if (value > 4096) {
+        return { valid: false, message: 'RAM must be less than 4096 MB' };
+    }
+    
+    return { valid: true, value: value };
+}
+
+function validateCpuCores(cores) {
+    const value = parseInt(cores, 10);
+    
+    if (isNaN(value)) {
+        return { valid: false, message: 'CPU cores must be a number' };
+    }
+    
+    if (value < 1) {
+        return { valid: false, message: 'CPU cores must be at least 1' };
+    }
+    
+    if (value > 8) {
+        return { valid: false, message: 'CPU cores must be less than 8' };
+    }
+    
+    return { valid: true, value: value };
+}
+
+function validateSnapshotName(name) {
+    if (!name || typeof name !== 'string') {
+        return { valid: false, message: 'Snapshot name is required' };
+    }
+    
+    const trimmed = name.trim();
+    
+    if (trimmed.length < 1) {
+        return { valid: false, message: 'Snapshot name cannot be empty' };
+    }
+    
+    if (trimmed.length > 100) {
+        return { valid: false, message: 'Snapshot name must be less than 100 characters' };
+    }
+    
+    if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+        return { valid: false, message: 'Snapshot name must be alphanumeric' };
+    }
+    
+    return { valid: true, value: trimmed };
+}
+
+// =============================================================================
+// Utility Functions
+// =============================================================================
+function setButtonLoading(button, loading, text = '') {
+    if (loading) {
+        button.dataset.originalText = button.textContent;
+        button.disabled = true;
+        button.innerHTML = '<span class="spinner"></span> ' + (text || 'Loading...');
+        button.classList.add('loading');
+    } else {
+        button.disabled = false;
+        button.textContent = button.dataset.originalText || text;
+        button.classList.remove('loading');
+    }
+}
+
+function generateRequestId() {
+    return 'req_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+}
+
+function getAuthToken() {
+    return localStorage.getItem('arcade_auth_token');
+}
+
+function setAuthToken(token) {
+    if (token) {
+        localStorage.setItem('arcade_auth_token', token);
+    } else {
+        localStorage.removeItem('arcade_auth_token');
+    }
+}
+
+// =============================================================================
+// API Functions with Retry Logic
+// =============================================================================
+async function apiRequest(endpoint, options = {}) {
+    const requestId = generateRequestId();
+    const token = getAuthToken();
+    
+    const defaultOptions = {
+        headers: {
+            'Content-Type': 'application/json',
+            'X-Request-ID': requestId,
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        timeout: API_TIMEOUT
+    };
+    
+    const config = { ...defaultOptions, ...options };
+    config.headers = { ...defaultOptions.headers, ...(options.headers || {}) };
+    
+    try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), config.timeout);
+        
+        const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+            ...config,
+            signal: controller.signal
+        });
+        
+        clearTimeout(timeoutId);
+        
+        // Handle rate limiting
+        if (response.status === 429) {
+            const retryAfter = response.headers.get('Retry-After') || 60;
+            throw new Error(`Rate limited. Please try again in ${retryAfter} seconds.`);
+        }
+        
+        // Handle authentication errors
+        if (response.status === 401) {
+            setAuthToken(null);
+            showStatus('Session expired. Please log in again.', 'error');
+            throw new Error('Authentication required');
+        }
+        
+        const data = await response.json();
+        
+        if (!response.ok) {
+            throw new Error(data.detail || data.message || 'Request failed');
+        }
+        
+        return data;
+        
+    } catch (error) {
+        if (error.name === 'AbortError') {
+            throw new Error('Request timeout. Please try again.');
+        }
+        throw error;
+    }
+}
+
+async function apiRequestWithRetry(endpoint, options = {}, maxRetries = 3) {
+    let lastError;
+    
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+            return await apiRequest(endpoint, options);
+        } catch (error) {
+            lastError = error;
+            
+            // Don't retry on client errors
+            if (error.message.includes('Rate limited') || 
+                error.message.includes('Authentication') ||
+                error.message.includes('timeout')) {
+                throw error;
+            }
+            
+            // Wait before retry (exponential backoff)
+            if (attempt < maxRetries) {
+                const delay = Math.pow(2, attempt) * 1000;
+                console.log(`Retry ${attempt}/${maxRetries} after ${delay}ms`);
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
+        }
+    }
+    
+    throw lastError;
+}
+
+// =============================================================================
 // Event Listeners
+// =============================================================================
 launchBtn.addEventListener('click', launchVM);
 stopBtn.addEventListener('click', stopVM);
 snapshotBtn.addEventListener('click', createSnapshot);
@@ -34,52 +249,82 @@ refreshBtn.addEventListener('click', refreshContainers);
 fullscreenBtn.addEventListener('click', toggleFullscreen);
 keyboardBtn.addEventListener('click', toggleKeyboard);
 
-// Initialize on load
-document.addEventListener('DOMContentLoaded', () => {
-    console.log('arcAdE frontend initialized');
-    refreshContainers();
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+    // Ctrl+L = Launch VM
+    if (e.ctrlKey && e.key === 'l') {
+        e.preventDefault();
+        launchVM();
+    }
+    // Ctrl+S = Stop VM
+    if (e.ctrlKey && e.key === 's' && currentContainer) {
+        e.preventDefault();
+        stopVM();
+    }
+    // Ctrl+R = Refresh
+    if (e.ctrlKey && e.key === 'r') {
+        e.preventDefault();
+        refreshContainers();
+    }
+    // F11 = Fullscreen
+    if (e.key === 'F11') {
+        e.preventDefault();
+        toggleFullscreen();
+    }
 });
 
-/**
- * Launch a new VM container
- */
-async function launchVM() {
-    const osType = osSelect.value;
-    const userId = userIdInput.value.trim();
-    const ram = parseInt(ramSelect.value);
-    const cpuCores = parseInt(cpuSelect.value);
+// Global error handlers
+window.addEventListener('error', (event) => {
+    console.error('Global error:', event.error);
+    showStatus('An unexpected error occurred. Please refresh the page.', 'error');
+    event.preventDefault();
+});
 
-    if (!userId) {
-        showStatus('Please enter a User ID', 'error');
+window.addEventListener('unhandledrejection', (event) => {
+    console.error('Unhandled promise rejection:', event.reason);
+    event.preventDefault();
+});
+
+// =============================================================================
+// VM Management Functions
+// =============================================================================
+async function launchVM() {
+    // Validate inputs
+    const userIdValidation = validateUserId(userIdInput.value);
+    if (!userIdValidation.valid) {
+        showStatus(userIdValidation.message, 'error');
+        userIdInput.focus();
         return;
     }
-
+    
+    const ramValidation = validateRam(ramSelect.value);
+    if (!ramValidation.valid) {
+        showStatus(ramValidation.message, 'error');
+        return;
+    }
+    
+    const cpuValidation = validateCpuCores(cpuSelect.value);
+    if (!cpuValidation.valid) {
+        showStatus(cpuValidation.message, 'error');
+        return;
+    }
+    
     // Disable launch button
-    launchBtn.disabled = true;
-    launchBtn.innerHTML = '<span class="spinner"></span> Launching...';
-
+    setButtonLoading(launchBtn, true, 'Launching...');
+    
     try {
-        const response = await fetch(`${API_BASE_URL}/launch`, {
+        const data = await apiRequestWithRetry('/launch', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
             body: JSON.stringify({
-                os_type: osType,
-                user_id: userId,
-                ram: ram,
-                cpu_cores: cpuCores
+                os_type: osSelect.value,
+                user_id: userIdValidation.value,
+                ram: ramValidation.value,
+                cpu_cores: cpuValidation.value
             })
         });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.detail || 'Launch failed');
-        }
-
-        const data = await response.json();
+        
         currentContainer = data;
-
+        
         showStatus(`
             <strong>✅ VM Launched Successfully!</strong><br>
             Container ID: ${data.container_id.substring(0, 12)}<br>
@@ -88,55 +333,46 @@ async function launchVM() {
             CPU: ${data.cpu_cores} cores<br>
             VNC Port: ${data.vnc_port}
         `, 'success');
-
+        
         // Enable control buttons
         stopBtn.disabled = false;
         snapshotBtn.disabled = false;
         fullscreenBtn.disabled = false;
         keyboardBtn.disabled = false;
-
-        // Connect to VNC
+        
+        // Connect to VNC after short delay
         setTimeout(() => connectToVNC(data.vnc_port), 2000);
-
+        
         // Refresh container list
         refreshContainers();
-
+        
     } catch (error) {
         console.error('Launch error:', error);
         showStatus(`❌ Launch failed: ${error.message}`, 'error');
     } finally {
-        launchBtn.disabled = false;
-        launchBtn.innerHTML = '🚀 Launch VM';
+        setButtonLoading(launchBtn, false);
     }
 }
 
-/**
- * Stop the current VM
- */
 async function stopVM() {
     if (!currentContainer) {
         showStatus('No active VM to stop', 'error');
         return;
     }
-
-    stopBtn.disabled = true;
-    stopBtn.innerHTML = '<span class="spinner"></span> Stopping...';
-
+    
+    setButtonLoading(stopBtn, true, 'Stopping...');
+    
     try {
-        const response = await fetch(`${API_BASE_URL}/stop/${currentContainer.container_id}`, {
+        await apiRequestWithRetry(`/stop/${currentContainer.container_id}`, {
             method: 'POST'
         });
-
-        if (!response.ok) {
-            throw new Error('Stop failed');
-        }
-
+        
         // Disconnect VNC
         if (rfbConnection) {
             rfbConnection.disconnect();
             rfbConnection = null;
         }
-
+        
         showStatus('✅ VM stopped successfully', 'success');
         
         // Reset UI
@@ -150,75 +386,66 @@ async function stopVM() {
         connectionStatus.className = 'disconnected';
         
         vncContainer.innerHTML = '<div class="vnc-placeholder"><p>🖥️ Launch a VM to start emulation</p></div>';
-
+        
         refreshContainers();
-
+        
     } catch (error) {
         console.error('Stop error:', error);
         showStatus(`❌ Stop failed: ${error.message}`, 'error');
     } finally {
-        stopBtn.disabled = false;
-        stopBtn.innerHTML = '⏹️ Stop VM';
+        setButtonLoading(stopBtn, false);
     }
 }
 
-/**
- * Create a snapshot of the current VM
- */
 async function createSnapshot() {
     if (!currentContainer) {
         showStatus('No active VM for snapshot', 'error');
         return;
     }
-
+    
     const snapshotName = prompt('Enter snapshot name:', `snapshot_${Date.now()}`);
     if (!snapshotName) return;
-
-    snapshotBtn.disabled = true;
-
+    
+    const validation = validateSnapshotName(snapshotName);
+    if (!validation.valid) {
+        showStatus(validation.message, 'error');
+        return;
+    }
+    
+    setButtonLoading(snapshotBtn, true, 'Creating...');
+    
     try {
-        const response = await fetch(`${API_BASE_URL}/snapshot/${currentContainer.container_id}`, {
+        await apiRequestWithRetry(`/snapshot/${currentContainer.container_id}`, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
             body: JSON.stringify({
-                snapshot_name: snapshotName
+                snapshot_name: validation.value
             })
         });
-
-        if (!response.ok) {
-            throw new Error('Snapshot creation failed');
-        }
-
-        showStatus(`✅ Snapshot "${snapshotName}" created successfully`, 'success');
-
+        
+        showStatus(`✅ Snapshot "${validation.value}" created successfully`, 'success');
+        
     } catch (error) {
         console.error('Snapshot error:', error);
         showStatus(`❌ Snapshot failed: ${error.message}`, 'error');
     } finally {
-        snapshotBtn.disabled = false;
+        setButtonLoading(snapshotBtn, false);
     }
 }
 
-/**
- * Refresh the list of active containers
- */
+// =============================================================================
+// Container List Functions
+// =============================================================================
 async function refreshContainers() {
+    setButtonLoading(refreshBtn, true, 'Refreshing...');
+    
     try {
-        const response = await fetch(`${API_BASE_URL}/list`);
+        const data = await apiRequestWithRetry('/list');
         
-        if (!response.ok) {
-            throw new Error('Failed to fetch containers');
-        }
-
-        const data = await response.json();
-        
-        if (data.containers.length === 0) {
+        if (!data.containers || data.containers.length === 0) {
             containersList.innerHTML = '<p>No active containers</p>';
             return;
         }
-
+        
         containersList.innerHTML = data.containers.map(container => `
             <div class="container-item">
                 <div class="info">
@@ -235,57 +462,59 @@ async function refreshContainers() {
                 </div>
             </div>
         `).join('');
-
+        
     } catch (error) {
         console.error('Refresh error:', error);
         containersList.innerHTML = '<p>❌ Failed to load containers</p>';
+    } finally {
+        setButtonLoading(refreshBtn, false);
     }
 }
 
-/**
- * Stop a container by ID
- */
 async function stopContainerById(containerId) {
+    setButtonLoading(refreshBtn, true, 'Stopping...');
+    
     try {
-        const response = await fetch(`${API_BASE_URL}/stop/${containerId}`, {
+        await apiRequestWithRetry(`/stop/${containerId}`, {
             method: 'POST'
         });
-
-        if (!response.ok) {
-            throw new Error('Stop failed');
-        }
-
+        
         showStatus('✅ Container stopped', 'success');
         refreshContainers();
-
+        
     } catch (error) {
         console.error('Stop error:', error);
         showStatus(`❌ Stop failed: ${error.message}`, 'error');
+    } finally {
+        setButtonLoading(refreshBtn, false);
     }
 }
 
-/**
- * Connect to VNC server
- */
-function connectToVNC(port) {
+// =============================================================================
+// VNC Connection Functions
+// =============================================================================
+async function connectToVNC(port, attempt = 1) {
     try {
         // Clear previous connection
         if (rfbConnection) {
             rfbConnection.disconnect();
+            rfbConnection = null;
         }
-
+        
         // Clear container
         vncContainer.innerHTML = '';
-
+        
         // Create RFB connection
         const vncUrl = `ws://${window.location.hostname}:${port}`;
         
-        console.log('Connecting to VNC:', vncUrl);
+        console.log(`Connecting to VNC: ${vncUrl} (attempt ${attempt}/${VNC_RECONNECT_ATTEMPTS})`);
         
         rfbConnection = new RFB(vncContainer, vncUrl, {
-            credentials: { password: '' }
+            credentials: { password: '' },
+            shared: true,
+            wsProtocols: ['binary']
         });
-
+        
         // Event handlers
         rfbConnection.addEventListener('connect', () => {
             console.log('VNC connected');
@@ -293,57 +522,138 @@ function connectToVNC(port) {
             connectionStatus.className = 'connected';
             showStatus('✅ VNC connected successfully', 'success');
         });
-
-        rfbConnection.addEventListener('disconnect', () => {
+        
+        rfbConnection.addEventListener('disconnect', (e) => {
             console.log('VNC disconnected');
             connectionStatus.textContent = 'Disconnected';
             connectionStatus.className = 'disconnected';
+            
+            // Auto-reconnect if not manually stopped
+            if (currentContainer && attempt < VNC_RECONNECT_ATTEMPTS) {
+                console.log(`Attempting reconnect (${attempt + 1}/${VNC_RECONNECT_ATTEMPTS})`);
+                setTimeout(() => connectToVNC(port, attempt + 1), VNC_RECONNECT_DELAY);
+            }
         });
-
+        
         rfbConnection.addEventListener('credentialsrequired', () => {
             console.log('VNC credentials required');
             const password = prompt('VNC Password:');
-            rfbConnection.sendCredentials({ password: password });
+            if (password) {
+                rfbConnection.sendCredentials({ password: password });
+            } else {
+                showStatus('Password required for VNC connection', 'error');
+            }
         });
-
+        
         // Scale viewport to fit
         rfbConnection.scaleViewport = true;
         rfbConnection.resizeSession = true;
-
+        
     } catch (error) {
         console.error('VNC connection error:', error);
-        showStatus(`❌ VNC connection failed: ${error.message}`, 'error');
-        connectionStatus.textContent = 'Connection failed';
-        connectionStatus.className = 'disconnected';
+        
+        if (attempt < VNC_RECONNECT_ATTEMPTS) {
+            console.log(`Connection failed, retrying (${attempt + 1}/${VNC_RECONNECT_ATTEMPTS})`);
+            setTimeout(() => connectToVNC(port, attempt + 1), VNC_RECONNECT_DELAY);
+        } else {
+            showStatus(`❌ VNC connection failed after ${VNC_RECONNECT_ATTEMPTS} attempts: ${error.message}`, 'error');
+            connectionStatus.textContent = 'Connection failed';
+            connectionStatus.className = 'disconnected';
+        }
     }
 }
 
-/**
- * Toggle fullscreen mode
- */
+// =============================================================================
+// UI Functions
+// =============================================================================
 function toggleFullscreen() {
     if (!document.fullscreenElement) {
-        vncContainer.requestFullscreen();
+        vncContainer.requestFullscreen().catch(err => {
+            console.error('Fullscreen error:', err);
+            showStatus('Fullscreen not supported', 'error');
+        });
         fullscreenBtn.textContent = '⛶ Exit Fullscreen';
     } else {
-        document.exitFullscreen();
+        document.exitFullscreen().catch(err => {
+            console.error('Exit fullscreen error:', err);
+        });
         fullscreenBtn.textContent = '⛶ Fullscreen';
     }
 }
 
-/**
- * Toggle virtual keyboard (placeholder)
- */
 function toggleKeyboard() {
-    alert('Virtual keyboard feature coming soon!');
+    showStatus('Virtual keyboard feature coming soon!', 'info');
 }
 
-/**
- * Show status message
- */
 function showStatus(message, type = 'info') {
-    statusInfo.innerHTML = `<p class="status-${type}">${message}</p>`;
+    const className = `status-${type}`;
+    statusInfo.innerHTML = `<p class="${className}">${message}</p>`;
+    
+    // Auto-clear success messages after 5 seconds
+    if (type === 'success') {
+        setTimeout(() => {
+            if (statusInfo.innerHTML.includes(message)) {
+                statusInfo.innerHTML = '';
+            }
+        }, 5000);
+    }
 }
 
-// Auto-refresh containers every 30 seconds
-setInterval(refreshContainers, 30000);
+// =============================================================================
+// Initialization
+// =============================================================================
+document.addEventListener('DOMContentLoaded', () => {
+    console.log('arcAdE frontend initialized');
+    
+    // Restore session from localStorage
+    const savedContainer = localStorage.getItem('arcade_current_container');
+    if (savedContainer) {
+        try {
+            currentContainer = JSON.parse(savedContainer);
+            console.log('Restored container from session:', currentContainer.container_id);
+            
+            // Reconnect to VNC
+            if (currentContainer.vnc_port) {
+                setTimeout(() => connectToVNC(currentContainer.vnc_port), 1000);
+            }
+            
+            // Update UI
+            stopBtn.disabled = false;
+            snapshotBtn.disabled = false;
+            fullscreenBtn.disabled = false;
+            keyboardBtn.disabled = false;
+        } catch (e) {
+            console.error('Failed to restore session:', e);
+            localStorage.removeItem('arcade_current_container');
+        }
+    }
+    
+    // Initial container list refresh
+    refreshContainers();
+    
+    // Auto-refresh containers every 30 seconds
+    refreshInterval = setInterval(refreshContainers, 30000);
+});
+
+// Save current container to localStorage when it changes
+const originalContainerSetter = Object.getOwnPropertyDescriptor(window, 'currentContainer');
+Object.defineProperty(window, 'currentContainer', {
+    get: function() {
+        return window._currentContainer;
+    },
+    set: function(value) {
+        window._currentContainer = value;
+        if (value) {
+            localStorage.setItem('arcade_current_container', JSON.stringify(value));
+        } else {
+            localStorage.removeItem('arcade_current_container');
+        }
+    }
+});
+
+// Cleanup on page unload
+window.addEventListener('beforeunload', () => {
+    if (refreshInterval) {
+        clearInterval(refreshInterval);
+    }
+});
